@@ -501,7 +501,7 @@ export function registerPublicMpcRoutes(app: Express) {
       const signature = String(body.signature || '').trim()
       const resultPayload = body.result !== undefined ? body.result : { signature }
       const result = await executeSignedAction({
-        raw: body,
+        raw: body.actionSignature ?? body,
         action: 'mpc_sign_request_complete',
         actor: user.address,
         payload: {
