@@ -61,4 +61,4 @@ Node 在社区生态中的定位以[社区产品架构](https://github.com/yeyin
 - [协议目录](./protocols/README.md)：维护 YeYing 应用协议和 AppStore 开发者操作手册；后者也是 Node 线上页面的内容来源。
 - `应用 AppId 与版本迁移方案.md`：生产迁移完成后不再单独维护；稳定 AppId 与版本规则已并入[应用中心](business/应用中心.md)，数据模型见[数据结构](architecture/数据结构.md)。
 
-新增文档应明确读者和职责，并加入本索引；目录分类遵循社区[项目文档结构规范](https://github.com/yeying-community/book/blob/main/yeying/specification/PROJECT_DOCS.md)，写作和维护要求见[文档编写与维护规范](https://github.com/yeying-community/book/blob/main/yeying/specification/DOCUMENTATION_GUIDELINES.md)。
+新增文档应明确读者和职责，并加入本索引。目录分类、内容编写、链接维护和发布检查遵循社区项目文档规范。[PROJECT_DOCS.md](https://github.com/yeying-community/book/blob/main/yeying/specification/PROJECT_DOCS.md)
