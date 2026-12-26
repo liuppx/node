@@ -1028,7 +1028,11 @@ paths:
       parameters: []
       responses:
         "200":
-          $ref: "#/components/responses/Success"
+          description: 应用及回调匹配。依赖已上架应用的服务还需检查 data.isOnline。
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IdentityAuthorizeClientEnvelope"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -3905,6 +3909,41 @@ components:
         identityDocument:
           type: object
           additionalProperties: true
+    IdentityAuthorizeClientEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data:
+              type: object
+              required:
+                - appId
+                - appName
+                - clientType
+                - redirectUri
+                - isOnline
+                - audience
+              properties:
+                appId:
+                  type: string
+                appName:
+                  type: string
+                clientType:
+                  type: string
+                  enum:
+                    - web
+                    - desktop
+                redirectUri:
+                  type: string
+                isOnline:
+                  type: boolean
+                  description: 应用中心已上架且审核状态为 BUSINESS_STATUS_ONLINE。
+                audience:
+                  type: string
+                passkey:
+                  $ref: "#/components/schemas/JsonObject"
+                ucanIssuer:
+                  $ref: "#/components/schemas/JsonObject"
     IdentityAuthorizeClientRequest:
       type: object
       required:

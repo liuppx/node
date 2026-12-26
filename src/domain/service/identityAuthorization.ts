@@ -336,6 +336,7 @@ export class IdentityAuthorizationService {
     return {
       appId,
       appName: app.name || appId,
+      isOnline: app.uid === appId && app.isOnline === true && app.status === 'BUSINESS_STATUS_ONLINE',
       clientType,
       redirectUri,
       audience: clientType === 'desktop' ? desktopAudience(appId) : origin(redirectUri),

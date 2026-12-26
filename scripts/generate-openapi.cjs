@@ -378,6 +378,25 @@ const document = {
           identityDocument: { type: 'object', additionalProperties: true },
         },
       },
+      IdentityAuthorizeClientEnvelope: {
+        allOf: [
+          ref('Envelope'),
+          { type: 'object', properties: { data: {
+            type: 'object',
+            required: ['appId', 'appName', 'clientType', 'redirectUri', 'isOnline', 'audience'],
+            properties: {
+              appId: { type: 'string' },
+              appName: { type: 'string' },
+              clientType: { type: 'string', enum: ['web', 'desktop'] },
+              redirectUri: { type: 'string' },
+              isOnline: { type: 'boolean', description: '应用中心已上架且审核状态为 BUSINESS_STATUS_ONLINE。' },
+              audience: { type: 'string' },
+              passkey: ref('JsonObject'),
+              ucanIssuer: ref('JsonObject'),
+            },
+          } } },
+        ],
+      },
       IdentityAuthorizeClientRequest: {
         type: 'object',
         required: ['appId'],
@@ -818,6 +837,11 @@ for (const [method, route, tag, summary, auth, bodySchema, sse] of operations) {
   }
   document.paths[route] ||= {}
   document.paths[route][method] = operation
+}
+
+document.paths['/api/v1/public/identity/authorize/validate'].post.responses[200] = {
+  description: '应用及回调匹配。依赖已上架应用的服务还需检查 data.isOnline。',
+  content: jsonContent(ref('IdentityAuthorizeClientEnvelope')),
 }
 
 document.paths['/api/v1/public/custody/status'].get.responses[200] = {

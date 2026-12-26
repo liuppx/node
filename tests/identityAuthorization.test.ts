@@ -68,9 +68,15 @@ vi.mock('../src/domain/service/application', () => ({
       if (uid === 'project') return {
         uid,
         name: 'Project',
+        isOnline: true, status: 'BUSINESS_STATUS_ONLINE',
         redirectUris: JSON.stringify(['https://project.example/auth/callback', 'http://localhost:3020/central-ucan-callback.html']),
         ucanAudience: projectUcanPolicy.audience,
         ucanCapabilities: projectUcanPolicy.capabilities,
+      }
+      if (uid === 'offline' || uid === 'pending') return {
+        uid, name: 'Unavailable', isOnline: uid === 'pending',
+        status: uid === 'pending' ? 'BUSINESS_STATUS_PENDING' : 'BUSINESS_STATUS_OFFLINE',
+        redirectUris: 'https://app.example/callback'
       }
       if (uid === 'desktop') return { uid, name: 'Chat Desktop', redirectUris: 'https://chat.yeying.pub/central-ucan-callback.html' }
       return null
@@ -174,11 +180,18 @@ describe('identity authorization', () => {
     const service = new IdentityAuthorizationService()
     await expect(service.validateClient({ appId: 'project', redirectUri: 'https://project.example/auth/callback' })).resolves.toMatchObject({
       appId: 'project',
+      isOnline: true,
       redirectUri: 'https://project.example/auth/callback',
       passkey: { enabled: true, ready: true },
       ucanIssuer: { enabled: true, ready: true, mode: 'issue' }
     })
     await expect(service.validateClient({ appId: 'project', redirectUri: 'https://other.example/callback' })).rejects.toThrow('IDENTITY_REDIRECT_URI_UNAUTHORIZED')
+  })
+
+  it.each(['offline', 'pending'])('distinguishes a matching callback from a published app (%s)', async (appId) => {
+    const service = new IdentityAuthorizationService()
+    await expect(service.validateClient({ appId, redirectUri: 'https://app.example/callback' }))
+      .resolves.toMatchObject({ appId, isOnline: false })
   })
 
   it('uses a stable app audience for desktop authorization without a redirect URI', async () => {
