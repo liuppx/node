@@ -178,6 +178,9 @@ export interface PaymentRuntimeConfig {
     signatureWindowMs?: number
     webhookTimeoutMs?: number
     webhookIntervalMs?: number
+    reconcileEnabled?: boolean
+    reconcileIntervalMs?: number
+    reconcileBatchSize?: number
     webhookClaimTimeoutMs?: number
     webhookMaxAttempts?: number
     webhookRetryBaseDelayMs?: number

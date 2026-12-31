@@ -52,8 +52,7 @@ async function authenticateSigned(service: PaymentService, req: Request) {
   return { merchant: await service.authenticateMerchantRequest(input), body: input.body }
 }
 
-export function registerPublicPaymentGatewayRoutes(app: Express) {
-  const service = new PaymentService()
+export function registerPublicPaymentGatewayRoutes(app: Express, service = new PaymentService()) {
 
   app.post('/api/v1/public/payment/gateway/merchants', async (req: Request, res: Response) => {
     try {

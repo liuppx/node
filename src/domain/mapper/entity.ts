@@ -1557,7 +1557,11 @@ export class PaymentMerchantDO {
 @Index('uidx_payment_transaction_idempotency', ['merchantId', 'idempotencyKey'], { unique: true })
 @Index('idx_payment_transaction_merchant_order', ['merchantId', 'externalOrderId'])
 @Index('idx_payment_transaction_status_created', ['status', 'createdAt'])
+@Index('idx_payment_reconcile', ['reconcileAfter', 'createdAt', 'uid'], { where: "status IN ('creating', 'pending')" })
 export class PaymentTransactionDO {
+    @Column({ length: 64, name: 'reconcile_after', default: '' }) reconcileAfter!: string
+    @Column({ type: 'int', name: 'reconcile_attempts', default: 0 }) reconcileAttempts!: number
+    @Column({ length: 64, name: 'reconcile_error', default: '' }) reconcileError!: string
     @PrimaryGeneratedColumn('uuid') uid!: string
     @Column({ length: 64, name: 'trade_no' }) tradeNo!: string
     @Column({ length: 64, name: 'merchant_id' }) merchantId!: string

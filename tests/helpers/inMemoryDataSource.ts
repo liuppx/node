@@ -2,6 +2,7 @@ type Row = Record<string, any>
 
 function matches(row: Row, where: Row) {
   return Object.entries(where).every(([key, value]) => {
+    if (value && typeof value === 'object' && (value as Row)._type === 'in') return (value as Row)._value.includes(row[key])
     if (value && typeof value === 'object' && (value as Row)._type === 'lessThan') {
       return row[key] < (value as Row)._value
     }
@@ -66,7 +67,9 @@ export function createInMemoryDataSource() {
       async findBy(where: Row) { return rows.filter(row => matches(row, where)) },
       async find(options: any = {}) {
         let result = rows.slice()
-        if (options.where && !Array.isArray(options.where)) {
+        if (Array.isArray(options.where)) {
+          result = rows.filter(row => options.where.some((where: Row) => matches(row, where)))
+        } else if (options.where) {
           result = result.filter(row => matches(row, options.where))
         }
         if (options.order) {

@@ -306,6 +306,10 @@ module.exports = {
     signatureWindowMs: 5 * 60 * 1000,
     // Maximum time in milliseconds for a signed merchant business callback request.
     webhookTimeoutMs: 10 * 1000,
+    // Recheck unresolved payments with the channel independently of merchant queries.
+    reconcileEnabled: true,
+    reconcileIntervalMs: 30 * 1000,
+    reconcileBatchSize: 20,
     // Poll interval in milliseconds for pending merchant callback deliveries.
     webhookIntervalMs: 15 * 1000,
     // Lease duration in milliseconds before a callback claimed by a stopped worker can be retried.
