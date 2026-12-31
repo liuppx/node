@@ -22,7 +22,7 @@ export type PaymentProviderCreateResult = {
 }
 
 export type PaymentProviderQueryResult = {
-    status: 'pending' | 'paid' | 'failed'
+    status: 'pending' | 'paid' | 'failed' | 'cancelled'
     providerOrderId: string
     amountMinor: string
     raw: Record<string, unknown>
@@ -309,10 +309,33 @@ export class WechatPayV2Provider implements PaymentProvider {
         }
         payload.sign = signV2(payload, this.apiKey)
         const response = parseXml(await postXml(resolveHttpsUrl(this.baseUrl, '/pay/orderquery'), buildXml(payload), this.timeoutMs))
-        if (response.return_code !== 'SUCCESS') throw new Error('PAYMENT_PROVIDER_REQUEST_FAILED')
+        assertSuccessfulResponse(response)
         if (!verifyV2Signature(response, this.apiKey)) throw new Error('PAYMENT_PROVIDER_SIGNATURE_INVALID')
         this.assertMerchantResponse(response)
-        const status = response.trade_state === 'SUCCESS' ? 'paid' : response.trade_state === 'NOTPAY' || response.trade_state === 'USERPAYING' ? 'pending' : 'failed'
+        if (response.out_trade_no !== tradeNo || (response.fee_type && response.fee_type !== 'CNY')) {
+            throw new Error('PAYMENT_PROVIDER_RESPONSE_INVALID')
+        }
+        let status: PaymentProviderQueryResult['status']
+        switch (response.trade_state) {
+            case 'SUCCESS':
+                required(response.transaction_id, 'PAYMENT_PROVIDER_RESPONSE_INVALID')
+                status = 'paid'
+                break
+            case 'NOTPAY':
+            case 'USERPAYING':
+                status = 'pending'
+                break
+            case 'CLOSED':
+            case 'REVOKED':
+                status = 'cancelled'
+                break
+            case 'PAYERROR':
+                status = 'failed'
+                break
+            // REFUND alone cannot establish the refunded amount or the final refund result.
+            default:
+                throw new Error('PAYMENT_PROVIDER_STATE_UNRESOLVED')
+        }
         return { status, providerOrderId: response.transaction_id || response.prepay_id || tradeNo, amountMinor: response.total_fee || '', raw: response }
     }
 
@@ -360,11 +383,13 @@ export class WechatPayV2Provider implements PaymentProvider {
         }
         payload.sign = signV2(payload, this.apiKey)
         const response = parseXml(await postXml(resolveHttpsUrl(this.baseUrl, '/pay/refundquery'), buildXml(payload), this.timeoutMs))
-        if (response.return_code !== 'SUCCESS') throw new Error('PAYMENT_PROVIDER_REQUEST_FAILED')
+        assertSuccessfulResponse(response)
         if (!verifyV2Signature(response, this.apiKey)) throw new Error('PAYMENT_PROVIDER_SIGNATURE_INVALID')
         this.assertMerchantResponse(response)
-        const state = String(response.refund_status_0 || '').toUpperCase()
-        const status = state === 'SUCCESS' ? 'succeeded' : ['PROCESSING'].includes(state) ? 'processing' : 'failed'
+        if (response.out_refund_no_0 !== refundNo) throw new Error('PAYMENT_PROVIDER_RESPONSE_INVALID')
+        const state = response.refund_status_0
+        if (!['SUCCESS', 'PROCESSING', 'REFUNDCLOSE'].includes(state)) throw new Error('PAYMENT_PROVIDER_STATE_UNRESOLVED')
+        const status = state === 'SUCCESS' ? 'succeeded' : state === 'PROCESSING' ? 'processing' : 'failed'
         return { status, providerRefundId: response.refund_id_0 || refundNo, raw: response }
     }
 
@@ -377,6 +402,7 @@ export class WechatPayV2Provider implements PaymentProvider {
             throw new Error('PAYMENT_WEBHOOK_SIGNATURE_INVALID')
         }
         this.assertMerchantResponse(response)
+        if (response.fee_type && response.fee_type !== 'CNY') throw new Error('PAYMENT_CURRENCY_UNSUPPORTED')
         const tradeNo = required(response.out_trade_no, 'PAYMENT_WEBHOOK_TRADE_NOT_FOUND')
         const amountMinor = required(response.total_fee, 'PAYMENT_WEBHOOK_AMOUNT_MISSING')
         parsePositiveMinor(amountMinor, 'webhook total_fee')

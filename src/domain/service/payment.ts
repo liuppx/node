@@ -1,6 +1,6 @@
 import crypto from 'node:crypto'
 import net from 'node:net'
-import { DataSource, EntityManager, LessThan } from 'typeorm'
+import { DataSource, EntityManager, In, LessThan } from 'typeorm'
 import { getConfig } from '../../config/runtime'
 import { getCurrentUtcString } from '../../common/date'
 import { SingletonDataSource } from '../facade/datasource'
@@ -321,6 +321,9 @@ export class PaymentService {
             paymentUrl: '',
             returnUrl,
             status: 'creating',
+            reconcileAfter: new Date(Date.now() + 30000).toISOString(),
+            reconcileAttempts: 0,
+            reconcileError: '',
             idempotencyKey,
             requestHash,
             paidAt: '',
@@ -360,9 +363,9 @@ export class PaymentService {
                 returnUrl,
             } as PaymentProviderCreateInput)
         } catch (error) {
-            transaction.status = 'failed'
-            transaction.updatedAt = getCurrentUtcString()
-            await repository.save(transaction)
+            // The provider may have accepted the order before timing out. Leave it queryable.
+            const current = await repository.findOneBy({ uid: transaction.uid })
+            if (current?.status === 'paid') return toTransactionResult(current)
             throw new Error(normalizeProviderError(error))
         }
         const updated = await this.dataSource.transaction(async manager => {
@@ -383,7 +386,7 @@ export class PaymentService {
         return toTransactionResult(updated)
     }
 
-    async queryTransaction(merchant: PaymentMerchantDO, tradeNoInput: string) {
+    async queryTransaction(merchant: Pick<PaymentMerchantDO, 'merchantId'>, tradeNoInput: string) {
         const tradeNo = normalizeText(tradeNoInput)
         const transaction = await this.dataSource.getRepository(PaymentTransactionDO).findOneBy({ merchantId: merchant.merchantId, tradeNo })
         if (!transaction) throw new Error('PAYMENT_TRANSACTION_NOT_FOUND')
@@ -543,7 +546,14 @@ export class PaymentService {
                 await this.ensureMerchantCallback(transaction, 'payment.succeeded', this.paymentSucceededPayload(transaction), manager)
                 return { duplicate: true, transaction: toTransactionResult(transaction) }
             }
-            if (!['pending', 'creating'].includes(transaction.status)) throw new Error('PAYMENT_TRANSACTION_STATE_INVALID')
+            // Older versions persisted some failed queries as payment failures.
+            // Only a verified success for the same trade and amount may correct them.
+            if (event.status === 'paid' && ['refund_pending', 'partially_refunded', 'refunded'].includes(transaction.status)) {
+                return { duplicate: true, transaction: toTransactionResult(transaction) }
+            }
+            if (!['pending', 'creating'].includes(transaction.status) && !(transaction.status === 'failed' && event.status === 'paid')) {
+                throw new Error('PAYMENT_TRANSACTION_STATE_INVALID')
+            }
             const now = getCurrentUtcString()
             if (event.status !== 'paid') {
                 transaction.status = 'failed'
@@ -614,10 +624,18 @@ export class PaymentService {
     }
 
     async queryProviderPayment(merchant: PaymentMerchantDO, tradeNoInput: string) {
-        const result = await this.queryTransaction(merchant, tradeNoInput)
-        if (!['pending', 'creating'].includes(result.status)) return result
-        const transaction = await this.dataSource.getRepository(PaymentTransactionDO).findOneBy({ merchantId: merchant.merchantId, tradeNo: result.tradeNo })
+        this.requireEnabled()
+        const transaction = await this.dataSource.getRepository(PaymentTransactionDO).findOneBy({
+            merchantId: merchant.merchantId, tradeNo: normalizeText(tradeNoInput),
+        })
         if (!transaction) throw new Error('PAYMENT_TRANSACTION_NOT_FOUND')
+        return this.refreshPayment(transaction)
+    }
+
+    private async refreshPayment(transaction: PaymentTransactionDO) {
+        // A signed merchant query can recheck a legacy failure. Automatic scans only select open orders.
+        if (!['pending', 'creating'].includes(transaction.status) && !(transaction.status === 'failed' && transaction.provider === 'wechat')) return toTransactionResult(transaction)
+        const expectedStatus = transaction.status
         const provider = this.getProvider(transaction.provider)
         let providerState
         try {
@@ -625,24 +643,75 @@ export class PaymentService {
         } catch (error) {
             throw new Error(normalizeProviderError(error))
         }
+        if (providerState.amountMinor && String(providerState.amountMinor) !== String(transaction.amountMinor)) {
+            throw new Error('PAYMENT_WEBHOOK_AMOUNT_MISMATCH')
+        }
         if (providerState.status === 'paid') {
-            if (String(providerState.amountMinor) !== String(transaction.amountMinor)) throw new Error('PAYMENT_WEBHOOK_AMOUNT_MISMATCH')
             await this.applyProviderEvent(provider.name, {
                 status: 'paid', eventType: 'payment.succeeded', eventId: `query:${providerState.providerOrderId || transaction.tradeNo}`,
                 tradeNo: transaction.tradeNo, amountMinor: providerState.amountMinor,
                 providerOrderId: providerState.providerOrderId, raw: providerState.raw,
             })
-            return await this.queryTransaction(merchant, transaction.tradeNo)
+        } else if (providerState.status === 'pending' && expectedStatus === 'failed') {
+            await this.dataSource.getRepository(PaymentTransactionDO).update(
+                { uid: transaction.uid, status: expectedStatus },
+                { status: 'pending', updatedAt: getCurrentUtcString() },
+            )
+        } else if (providerState.status === 'failed' || providerState.status === 'cancelled') {
+            // A webhook may have already committed while the channel request was in flight.
+            await this.dataSource.getRepository(PaymentTransactionDO).update(
+                { uid: transaction.uid, status: expectedStatus },
+                { status: providerState.status, updatedAt: getCurrentUtcString() },
+            )
         }
-        if (providerState.status === 'failed') {
-            await this.applyProviderEvent(provider.name, {
-                status: 'failed', eventType: 'payment.failed', eventId: `query:${providerState.providerOrderId || transaction.tradeNo}:failed`,
-                tradeNo: transaction.tradeNo, amountMinor: String(transaction.amountMinor),
-                providerOrderId: providerState.providerOrderId, raw: providerState.raw,
+        return this.queryTransaction(transaction, transaction.tradeNo)
+    }
+
+    async reconcilePaymentsOnce() {
+        this.requireEnabled()
+        const repository = this.dataSource.getRepository(PaymentTransactionDO)
+        const now = Date.now()
+        const batch = { checked: 0, errors: 0, exhausted: 0 }
+        const maxAttempts = 32
+        const limit = Math.min(100, Math.max(1, Math.floor(Number(getConfig<number>('payment.reconcileBatchSize')) || 20)))
+        const rows = await repository.find({
+            where: {
+                status: In(['creating', 'pending']),
+                createdAt: LessThan(new Date(now - 30000).toISOString()),
+                reconcileAfter: LessThan(new Date(now).toISOString()),
+                reconcileAttempts: LessThan(maxAttempts),
+            },
+            order: { reconcileAfter: 'ASC', createdAt: 'ASC', uid: 'ASC' },
+            take: limit,
+        })
+        for (const row of rows) {
+            // Atomic lease. Never hold a transaction or database lock across network I/O.
+            const timeout = Number(getConfig<number>('payment.wechat.timeoutMs')) || 10000
+            const lease = new Date(Date.now() + Math.max(60000, timeout * 2)).toISOString()
+            const claim = await repository.update({
+                uid: row.uid, status: row.status, reconcileAfter: row.reconcileAfter, reconcileAttempts: row.reconcileAttempts,
+            }, { reconcileAfter: lease })
+            if (!claim.affected) continue
+            batch.checked++
+            const attempts = row.reconcileAttempts + 1
+            let reason = ''
+            try {
+                await this.refreshPayment(row)
+            } catch (error) {
+                batch.errors++
+                reason = error instanceof Error && /^PAYMENT_[A-Z_]{1,56}$/.test(error.message)
+                    ? error.message : 'PAYMENT_RECONCILE_ERROR'
+            }
+            const delay = Math.min(3600000, 30000 * 2 ** (attempts - 1))
+            const saved = await repository.update({ uid: row.uid, reconcileAfter: lease }, {
+                reconcileAfter: new Date(Date.now() + delay).toISOString(),
+                reconcileAttempts: attempts, reconcileError: reason,
             })
-            return await this.queryTransaction(merchant, transaction.tradeNo)
+            if (saved.affected && attempts >= maxAttempts && await repository.findOneBy({ uid: row.uid, status: In(['creating', 'pending']) })) {
+                batch.exhausted++
+            }
         }
-        return result
+        return batch
     }
 
     async cancelTransaction(merchant: PaymentMerchantDO, tradeNoInput: string) {
@@ -651,6 +720,7 @@ export class PaymentService {
         const repository = this.dataSource.getRepository(PaymentTransactionDO)
         const transaction = await repository.findOneBy({ merchantId: merchant.merchantId, tradeNo: result.tradeNo })
         if (!transaction) throw new Error('PAYMENT_TRANSACTION_NOT_FOUND')
+        if (!['pending', 'creating'].includes(transaction.status)) return toTransactionResult(transaction)
         try {
             await this.getProvider(transaction.provider).closePayment(transaction.tradeNo)
         } catch (error) {
@@ -735,20 +805,25 @@ export class PaymentService {
             ? Number(getConfig<number>('payment.webhookRetryBaseDelayMs')) : 15 * 1000
         const retryMaxDelayMs = Number(getConfig<number>('payment.webhookRetryMaxDelayMs')) > 0
             ? Number(getConfig<number>('payment.webhookRetryMaxDelayMs')) : 10 * 60 * 1000
-        const delivering = await repository.find({ where: { status: 'delivering' } })
+        const delivering = await repository.find({
+            where: { status: 'delivering', lockedAt: LessThan(new Date(nowMs - claimTimeoutMs).toISOString()) },
+            take: limit,
+        })
         for (const row of delivering) {
-            if (Date.parse(String(row.lockedAt || '')) <= nowMs - claimTimeoutMs) {
-                await repository.update({ uid: row.uid, status: 'delivering', lockToken: row.lockToken }, {
-                    status: 'failed', nextRetryAt: row.attemptCount < maxAttempts ? now : '',
-                    lockToken: '', lockedAt: '', updatedAt: now,
-                    lastError: 'PAYMENT_CALLBACK_CLAIM_EXPIRED',
-                })
-            }
+            await repository.update({ uid: row.uid, status: 'delivering', lockToken: row.lockToken }, {
+                status: 'failed', nextRetryAt: row.attemptCount < maxAttempts ? now : '',
+                lockToken: '', lockedAt: '', updatedAt: now,
+                lastError: 'PAYMENT_CALLBACK_CLAIM_EXPIRED',
+            })
         }
-        const failed = await repository.find({ where: { status: 'failed' }, order: { createdAt: 'ASC' }, take: limit * 2 })
-        const pending = await repository.find({ where: { status: 'pending' }, order: { createdAt: 'ASC' }, take: limit })
-        const candidates = [...pending, ...failed.filter(row => row.attemptCount < maxAttempts && (!row.nextRetryAt || row.nextRetryAt <= now))]
-            .slice(0, limit)
+        // Apply eligibility before LIMIT so exhausted events cannot starve later retries.
+        const candidates = await repository.find({
+            where: [
+                { status: 'pending' },
+                { status: 'failed', attemptCount: LessThan(maxAttempts), nextRetryAt: LessThan(new Date(nowMs + 1).toISOString()) },
+            ],
+            order: { createdAt: 'ASC', uid: 'ASC' }, take: limit,
+        })
         let processed = 0
         for (const row of candidates) {
             const previousStatus = row.status
@@ -762,6 +837,13 @@ export class PaymentService {
             try {
                 const merchant = await this.dataSource.getRepository(PaymentMerchantDO).findOneBy({ merchantId: row.merchantId })
                 if (!merchant) throw new Error('PAYMENT_MERCHANT_NOT_FOUND')
+                if (merchant.status !== 'active') throw new Error('PAYMENT_MERCHANT_INACTIVE')
+                if (row.eventId.startsWith('payment.succeeded:')) {
+                    const tradeNo = row.eventId.slice('payment.succeeded:'.length)
+                    const payment = await this.dataSource.getRepository(PaymentTransactionDO)
+                        .findOneBy({ merchantId: row.merchantId, tradeNo })
+                    if (payment?.status !== 'paid') throw new Error('PAYMENT_CALLBACK_NO_LONGER_PAID')
+                }
                 const secret = this.secrets.decrypt(merchant.secretCiphertext)
                 const result = await this.deliverWebhook({
                     url: row.targetUrl,
@@ -780,7 +862,9 @@ export class PaymentService {
                 const attempts = row.attemptCount + 1
                 const nextRetryAt = attempts >= maxAttempts ? '' : new Date(nowMs + Math.min(retryBaseDelayMs * (2 ** (attempts - 1)), retryMaxDelayMs)).toISOString()
                 await repository.update({ uid: row.uid, status: 'delivering', lockToken: token }, {
-                    status: 'failed', nextRetryAt, lastError: error instanceof Error ? error.message.slice(0, 512) : 'PAYMENT_CALLBACK_FAILED',
+                    status: 'failed', nextRetryAt,
+                    lastError: error instanceof Error && /^PAYMENT_[A-Z0-9_]{1,80}$/.test(error.message)
+                        ? error.message : 'PAYMENT_CALLBACK_FAILED',
                     lockToken: '', lockedAt: '', updatedAt: new Date().toISOString(),
                 })
             }

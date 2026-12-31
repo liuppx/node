@@ -63,3 +63,60 @@ describe('WeChat Pay V2 provider', () => {
     runtime.environment = 'test'
   })
 })
+
+describe('WeChat payment status evidence', () => {
+  async function query(fields: Record<string,string>) {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(webhookXml(fields))))
+    try {
+      return await new WechatPayV2Provider().queryPayment('PAY-123')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  }
+
+  it.each([
+    { result_code: 'FAIL', err_code: 'SYSTEMERROR' },
+    { result_code: 'FAIL', trade_state: 'SUCCESS' },
+    {}, { trade_state: 'UNKNOWN' }, { trade_state: 'REFUND' },
+    { trade_state: 'SUCCESS', out_trade_no: 'PAY-wrong' },
+    { trade_state: 'SUCCESS', fee_type: 'USD' },
+  ])('does not invent a payment outcome for %j', async fields => {
+    await expect(query(fields)).rejects.toThrow()
+  })
+
+  it.each([
+    ['SUCCESS', 'paid'], ['NOTPAY', 'pending'], ['USERPAYING', 'pending'],
+    ['CLOSED', 'cancelled'], ['REVOKED', 'cancelled'], ['PAYERROR', 'failed'],
+  ])('maps %s only after validating the query', async (trade_state, status) => {
+    await expect(query({ trade_state })).resolves.toMatchObject({ status })
+  })
+})
+
+it('keeps a signed WeChat business error recoverable by a later payment notification or query', async () => {
+  const { PaymentService } = await import('../src/domain/service/payment')
+  const { PaymentTransactionDO, PaymentMerchantDO, PaymentWebhookDeliveryDO } = await import('../src/domain/mapper/entity')
+  const { createInMemoryDataSource } = await import('./helpers/inMemoryDataSource')
+  for (const status of ['pending', 'failed']) {
+    const db = createInMemoryDataSource()
+    const service = new PaymentService({ dataSource: db, provider: new WechatPayV2Provider() })
+    const merchant = { merchantId: 'shop', callbackUrl: 'https://example.com/hook' }
+    await db.getRepository(PaymentMerchantDO).save(merchant)
+    await db.getRepository(PaymentTransactionDO).save({
+      status, merchantId: 'shop', tradeNo: 'PAY-123', amountMinor: '100', currency: 'CNY', provider: 'wechat',
+    })
+    const query = () => service.queryProviderPayment(merchant as any, 'PAY-123')
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(new Response(webhookXml({ result_code: 'FAIL', err_code: 'SYSTEMERROR' })))
+      .mockResolvedValueOnce(new Response(webhookXml({ trade_state: 'SUCCESS' }))))
+    try {
+      await expect(query()).rejects.toThrow('PAYMENT_PROVIDER_REQUEST_FAILED')
+      expect((await service.queryTransaction(merchant, 'PAY-123')).status).toBe(status)
+      if (status === 'failed') expect((await query()).status).toBe('paid')
+      await service.handleProviderWebhook('wechat', { rawBody: webhookXml() })
+      expect((await service.queryTransaction(merchant, 'PAY-123')).status).toBe('paid')
+      expect(await db.getRepository(PaymentWebhookDeliveryDO).find()).toHaveLength(1)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  }
+})
