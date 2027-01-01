@@ -2672,6 +2672,35 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/PaymentTransactionQueryRequest"
+  /api/v1/public/payment/gateway/transactions/list:
+    post:
+      tags:
+        - Payments
+      summary: 按更新时间分页列出商户交易
+      operationId: post_api_v1_public_payment_gateway_transactions_list
+      security:
+        - paymentMerchant: []
+          paymentTimestamp: []
+          paymentNonce: []
+          paymentSignature: []
+      parameters: []
+      responses:
+        "200":
+          $ref: "#/components/responses/Success"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PaymentMerchantListRequest"
   /api/v1/public/payment/gateway/transactions/cancel:
     post:
       tags:
@@ -2759,6 +2788,35 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/PaymentRefundQueryRequest"
+  /api/v1/public/payment/gateway/refunds/list:
+    post:
+      tags:
+        - Payments
+      summary: 按更新时间分页列出商户退款
+      operationId: post_api_v1_public_payment_gateway_refunds_list
+      security:
+        - paymentMerchant: []
+          paymentTimestamp: []
+          paymentNonce: []
+          paymentSignature: []
+      parameters: []
+      responses:
+        "200":
+          $ref: "#/components/responses/Success"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PaymentMerchantListRequest"
   /api/v1/public/payment/gateway/webhooks/wechat:
     post:
       tags:
@@ -4351,6 +4409,28 @@ components:
           type: string
           minLength: 8
           maxLength: 128
+    PaymentMerchantListRequest:
+      type: object
+      required:
+        - changedFrom
+        - changedUntil
+      properties:
+        changedFrom:
+          type: string
+          format: date-time
+          description: UTC 左边界，包含。
+        changedUntil:
+          type: string
+          format: date-time
+          description: UTC 右边界，不包含，最多距 changedFrom 七天。
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 100
+        cursor:
+          type: string
+          description: 绑定商户、资源类型、时间窗与页大小的签名游标。
     PaymentTransactionQueryRequest:
       type: object
       required:

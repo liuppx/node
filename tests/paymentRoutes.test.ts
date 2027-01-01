@@ -5,6 +5,8 @@ import { runWithRequestContext } from '../src/common/requestContext'
 const serviceMocks = {
   createMerchant: vi.fn(),
   listMerchants: vi.fn(),
+  listTransactions: vi.fn(),
+  listRefunds: vi.fn(),
   disableMerchant: vi.fn(),
   authenticateMerchantRequest: vi.fn(),
   createTransaction: vi.fn(),
@@ -101,6 +103,31 @@ describe('payment gateway routes', () => {
       const payload = await response.json()
       expect(payload.message).toBe('PAYMENT_REQUEST_FAILED')
       expect(JSON.stringify(payload)).not.toContain('secret key')
+    })
+  })
+
+  it('authenticates merchant-list requests and excludes signature fields from the signed body', async () => {
+    const merchant = { merchantId: 'pm_test' }
+    serviceMocks.authenticateMerchantRequest.mockResolvedValue(merchant)
+    serviceMocks.listTransactions.mockResolvedValue({ items: [], nextCursor: '', hasMore: false, changedUntil: '2026-12-02T00:00:00.000Z' })
+    await withServer(createTestApp(), async baseUrl => {
+      const response = await fetch(`${baseUrl}/api/v1/public/payment/gateway/transactions/list`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-payment-merchant': 'pm_test',
+          'x-payment-timestamp': String(Date.now()),
+          'x-payment-nonce': 'nonce_list_12345678',
+          'x-payment-signature': 'sha256=test',
+        },
+        body: JSON.stringify({ changedFrom: '2026-12-01T00:00:00Z', changedUntil: '2026-12-02T00:00:00Z', limit: 100 }),
+      })
+      expect(response.status).toBe(200)
+      expect(serviceMocks.authenticateMerchantRequest).toHaveBeenCalledWith(expect.objectContaining({
+        merchantId: 'pm_test',
+        body: { changedFrom: '2026-12-01T00:00:00Z', changedUntil: '2026-12-02T00:00:00Z', limit: 100 },
+      }))
+      expect(serviceMocks.listTransactions).toHaveBeenCalledWith(merchant, expect.objectContaining({ changedFrom: '2026-12-01T00:00:00Z' }))
     })
   })
 })

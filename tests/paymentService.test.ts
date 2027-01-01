@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { buildMerchantPaymentSignature } from '../src/domain/service/paymentCrypto'
 import { PaymentProvider } from '../src/domain/service/paymentProvider'
 import { PaymentService } from '../src/domain/service/payment'
-import { PaymentMerchantDO, PaymentProviderEventDO, PaymentTransactionDO, PaymentWebhookDeliveryDO } from '../src/domain/mapper/entity'
+import { PaymentMerchantDO, PaymentProviderEventDO, PaymentRefundDO, PaymentTransactionDO, PaymentWebhookDeliveryDO } from '../src/domain/mapper/entity'
 import { createInMemoryDataSource } from './helpers/inMemoryDataSource'
 
 vi.mock('../src/config/runtime', () => ({
@@ -42,6 +42,80 @@ const provider: PaymentProvider = {
   }),
   successWebhookResponse: () => JSON.stringify({ ok: true }),
 }
+
+describe('payment merchant audit listings', () => {
+  it('paginates within merchant and fixed UTC window and rejects a cursor used with another window', async () => {
+    const dataSource = createInMemoryDataSource()
+    const service = new PaymentService({
+      dataSource,
+      provider,
+      secrets: { encrypt: value => `enc:${value}`, decrypt: value => value.slice(4) },
+    })
+    const merchant = await service.createMerchant('0xOWNER', { name: 'Audit merchant', callbackUrl: 'http://localhost:8991/audit' })
+    const otherMerchant = await service.createMerchant('0xOTHER', { name: 'Other merchant', callbackUrl: 'http://localhost:8991/audit' })
+    const authenticatedMerchant = await dataSource.getRepository(PaymentMerchantDO).findOneBy({ merchantId: merchant.merchantId })
+    if (!authenticatedMerchant) throw new Error('test merchant missing')
+    const stamp = '2026-12-01T12:00:00.000Z'
+    for (const [owner, tradeNo] of [[merchant, 'trade-a'], [merchant, 'trade-b'], [otherMerchant, 'trade-c']] as const) {
+      const row = new PaymentTransactionDO()
+      Object.assign(row, {
+        uid: tradeNo, tradeNo, merchantId: owner.merchantId, externalOrderId: `order-${tradeNo}`,
+        amountMinor: '250', currency: 'CNY', description: 'audit', clientType: 'native', provider: 'wechat',
+        providerOrderId: `provider-${tradeNo}`, paymentUrl: 'https://private.invalid/checkout', returnUrl: '',
+        status: 'paid', idempotencyKey: `idem-${tradeNo}`, requestHash: 'hash', paidAt: stamp,
+        expiresAt: '', createdAt: stamp, updatedAt: stamp,
+      })
+      await dataSource.getRepository(PaymentTransactionDO).save(row)
+    }
+    const input = { changedFrom: '2026-12-01T00:00:00Z', changedUntil: '2026-12-02T00:00:00Z', limit: 1 }
+    const first = await service.listTransactions(authenticatedMerchant, input)
+    expect(first.items).toHaveLength(1)
+    expect(first.items[0]).not.toHaveProperty('paymentUrl')
+    expect(first.items[0]).not.toHaveProperty('merchantId')
+    expect(first.hasMore).toBe(true)
+    const second = await service.listTransactions(authenticatedMerchant, { ...input, cursor: first.nextCursor })
+    expect(second.items).toHaveLength(1)
+    expect(second.items[0].tradeNo).not.toBe(first.items[0].tradeNo)
+    expect(second.hasMore).toBe(false)
+    const merchantRows = await service.listTransactions(authenticatedMerchant, { ...input, limit: 100 })
+    expect(merchantRows.items.map(row => row.tradeNo).sort()).toEqual(['trade-a', 'trade-b'])
+    expect(merchantRows.items.some(row => row.tradeNo === 'trade-c')).toBe(false)
+    const refund = new PaymentRefundDO()
+    Object.assign(refund, {
+      uid: 'refund-a', refundNo: 'refund-a', tradeNo: 'trade-a', merchantId: merchant.merchantId,
+      amountMinor: '25', reason: '', status: 'succeeded', providerRefundId: 'channel-refund-a',
+      idempotencyKey: 'refund-idem-a', requestHash: 'hash', createdAt: stamp, updatedAt: stamp,
+    })
+    await dataSource.getRepository(PaymentRefundDO).save(refund)
+    const refundRows = await service.listRefunds(authenticatedMerchant, { ...input, limit: 100 })
+    expect(refundRows.items).toEqual([expect.objectContaining({
+      refundNo: 'refund-a', tradeNo: 'trade-a', amountMinor: '25', status: 'succeeded', channelRefundNo: 'channel-refund-a',
+    })])
+    const saveBoundary = async (tradeNo: string, updatedAt: string) => {
+      const row = new PaymentTransactionDO()
+      Object.assign(row, {
+        uid: tradeNo, tradeNo, merchantId: merchant.merchantId, externalOrderId: `order-${tradeNo}`,
+        amountMinor: '250', currency: 'CNY', description: 'boundary', clientType: 'native', provider: 'wechat',
+        providerOrderId: '', paymentUrl: '', returnUrl: '', status: 'pending', idempotencyKey: `idem-${tradeNo}`,
+        requestHash: 'hash', paidAt: '', expiresAt: '', createdAt: updatedAt, updatedAt,
+      })
+      await dataSource.getRepository(PaymentTransactionDO).save(row)
+    }
+    await saveBoundary('trade-start-boundary', '2026-12-01T00:00:00.000Z')
+    await saveBoundary('trade-end-boundary', '2026-12-02T00:00:00.000Z')
+    const boundaryRows = await service.listTransactions(authenticatedMerchant, { ...input, limit: 100 })
+    expect(boundaryRows.items.some(row => row.tradeNo === 'trade-start-boundary')).toBe(true)
+    expect(boundaryRows.items.some(row => row.tradeNo === 'trade-end-boundary')).toBe(false)
+    await expect(service.listTransactions(authenticatedMerchant, { ...input, limit: 101 }))
+      .rejects.toThrow('PAYMENT_LIST_LIMIT_INVALID')
+    await expect(service.listTransactions(authenticatedMerchant, {
+      ...input, changedUntil: '2026-12-03T00:00:00Z', cursor: first.nextCursor,
+    })).rejects.toThrow('PAYMENT_LIST_CURSOR_SCOPE_INVALID')
+    await expect(service.listTransactions(authenticatedMerchant, {
+      ...input, changedUntil: '2026-12-10T00:00:00Z',
+    })).rejects.toThrow('PAYMENT_LIST_TIME_RANGE_INVALID')
+  })
+})
 
 describe('payment service', () => {
   it('enforces merchant request signatures, idempotency and webhook deduplication', async () => {

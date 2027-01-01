@@ -127,6 +127,7 @@ import { RepairIdentityEmailAuth20261007150000 } from './migrations/202610071500
 import { AddEmailRegistrationProfile20261008100000 } from './migrations/20261008100000-add-email-registration-profile';
 import { AddIdentityPasskeyAuthenticatorAttachment20261012100000 } from './migrations/20261012100000-add-identity-passkey-authenticator-attachment';
 import { PaymentReconciliation20261231000000 } from './migrations/20261231000000-payment-reconciliation';
+import { PaymentMerchantList20270101000000 } from './migrations/20270101000000-payment-merchant-list';
 import { AddPayments20261015100000 } from './migrations/20261015100000-add-payments';
 import { AddIdentityEmailRegistrationResend20261018100000 } from './migrations/20261018100000-add-identity-email-registration-resend';
 import { BackfillIdentityEmailBindings20261028000000 } from './migrations/20261028000000-backfill-identity-email-bindings';
@@ -368,7 +369,8 @@ builder.migrations([
     AddPayments20261015100000,
     AddIdentityEmailRegistrationResend20261018100000,
     BackfillIdentityEmailBindings20261028000000,
-    PaymentReconciliation20261231000000
+    PaymentReconciliation20261231000000,
+    PaymentMerchantList20270101000000
 ])
 
 builder.build().initialize().then(async (conn) => {

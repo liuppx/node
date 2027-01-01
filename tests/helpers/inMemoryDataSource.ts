@@ -20,6 +20,32 @@ export function createInMemoryDataSource() {
   const repository = (target: any) => {
     const rows = tableFor(target)
     return {
+      createQueryBuilder() {
+        let parameters: Row = {}
+        let maximum = Number.MAX_SAFE_INTEGER
+        let order: string[] = []
+        const builder: any = {
+          where(_sql: string, values: Row) { parameters = { ...parameters, ...values }; return builder },
+          andWhere(_sql: string, values: Row) { parameters = { ...parameters, ...values }; return builder },
+          orderBy(_field: string, _direction: string) { order = ['updatedAt', 'uid']; return builder },
+          addOrderBy(_field: string, _direction: string) { return builder },
+          take(value: number) { maximum = value; return builder },
+          async getMany() {
+            return rows.filter(row => row.merchantId === parameters.merchantId
+              && row.updatedAt >= parameters.changedFrom && row.updatedAt < parameters.changedUntil
+              && (!parameters.lastUid || row.updatedAt > parameters.lastUpdatedAt
+                || (row.updatedAt === parameters.lastUpdatedAt && row.uid > parameters.lastUid)))
+              .sort((left, right) => {
+                for (const key of order) {
+                  if (left[key] === right[key]) continue
+                  return left[key] > right[key] ? 1 : -1
+                }
+                return 0
+              }).slice(0, maximum)
+          },
+        }
+        return builder
+      },
       create(row: Row = {}) {
         return { ...row }
       },
