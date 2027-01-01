@@ -99,6 +99,38 @@ function normalizeHttpsUrl(value: unknown, allowHttpLocal = false): string {
     return url.toString()
 }
 
+type PaymentListCursor = { kind: 'transactions' | 'refunds'; merchantId: string; changedFrom: string; changedUntil: string; limit: number; updatedAt: string; uid: string }
+
+function normalizeUtcBoundary(value: unknown, label: string): string {
+    const text = normalizeText(value)
+    const date = new Date(text)
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|\+00:00)$/.test(text)
+        || !Number.isFinite(date.getTime())) throw new Error(`PAYMENT_LIST_${label.toUpperCase()}_INVALID`)
+    return date.toISOString()
+}
+
+function encodePaymentListCursor(cursor: PaymentListCursor, secret: string): string {
+    const payload = Buffer.from(JSON.stringify(cursor)).toString('base64url')
+    const mac = crypto.createHmac('sha256', secret).update(payload).digest('base64url')
+    return `${payload}.${mac}`
+}
+
+function decodePaymentListCursor(value: string, secret: string): PaymentListCursor {
+    const [payload, provided, extra] = value.split('.')
+    if (!payload || !provided || extra !== undefined) throw new Error('PAYMENT_LIST_CURSOR_INVALID')
+    const expected = crypto.createHmac('sha256', secret).update(payload).digest()
+    let actual: Buffer
+    try { actual = Buffer.from(provided, 'base64url') } catch { throw new Error('PAYMENT_LIST_CURSOR_INVALID') }
+    if (actual.length !== expected.length || !crypto.timingSafeEqual(actual, expected)) throw new Error('PAYMENT_LIST_CURSOR_INVALID')
+    try {
+        const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as PaymentListCursor
+        if (!decoded || typeof decoded !== 'object' || typeof decoded.uid !== 'string' || typeof decoded.updatedAt !== 'string') {
+            throw new Error('PAYMENT_LIST_CURSOR_INVALID')
+        }
+        return decoded
+    } catch { throw new Error('PAYMENT_LIST_CURSOR_INVALID') }
+}
+
 function stableTransactionRequest(input: {
     merchantId: string
     externalOrderId: string
@@ -384,6 +416,60 @@ export class PaymentService {
             return current
         })
         return toTransactionResult(updated)
+    }
+
+    async listTransactions(merchant: PaymentMerchantDO, input: Record<string, unknown>) {
+        return this.listMerchantPaymentRows('transactions', merchant, input)
+    }
+
+    async listRefunds(merchant: PaymentMerchantDO, input: Record<string, unknown>) {
+        return this.listMerchantPaymentRows('refunds', merchant, input)
+    }
+
+    private async listMerchantPaymentRows(kind: PaymentListCursor['kind'], merchant: PaymentMerchantDO, input: Record<string, unknown>) {
+        const changedFrom = normalizeUtcBoundary(input.changedFrom, 'changed_from')
+        const changedUntil = normalizeUtcBoundary(input.changedUntil, 'changed_until')
+        const fromMs = Date.parse(changedFrom)
+        const untilMs = Date.parse(changedUntil)
+        if (fromMs >= untilMs || untilMs > Date.now() || untilMs - fromMs > 7 * 24 * 60 * 60 * 1000) {
+            throw new Error('PAYMENT_LIST_TIME_RANGE_INVALID')
+        }
+        const limit = input.limit === undefined ? 100 : Number(input.limit)
+        if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('PAYMENT_LIST_LIMIT_INVALID')
+        const cursorInput = normalizeText(input.cursor)
+        const secret = this.secrets.decrypt(merchant.secretCiphertext)
+        let cursor: PaymentListCursor | undefined
+        if (cursorInput) {
+            cursor = decodePaymentListCursor(cursorInput, secret)
+            if (cursor.kind !== kind || cursor.merchantId !== merchant.merchantId || cursor.changedFrom !== changedFrom
+                || cursor.changedUntil !== changedUntil || cursor.limit !== limit) throw new Error('PAYMENT_LIST_CURSOR_SCOPE_INVALID')
+        }
+        const repository = this.dataSource.getRepository(kind === 'transactions' ? PaymentTransactionDO : PaymentRefundDO) as any
+        const query = repository.createQueryBuilder('row')
+            .where('row.merchantId = :merchantId', { merchantId: merchant.merchantId })
+            .andWhere('row.updatedAt >= :changedFrom AND row.updatedAt < :changedUntil', { changedFrom, changedUntil })
+        if (cursor) {
+            query.andWhere('(row.updatedAt > :lastUpdatedAt OR (row.updatedAt = :lastUpdatedAt AND row.uid > :lastUid))', {
+                lastUpdatedAt: cursor.updatedAt, lastUid: cursor.uid,
+            })
+        }
+        const rows = await query.orderBy('row.updatedAt', 'ASC').addOrderBy('row.uid', 'ASC').take(limit + 1).getMany()
+        const hasMore = rows.length > limit
+        const page = rows.slice(0, limit)
+        const items = kind === 'transactions' ? page.map((row: PaymentTransactionDO) => ({
+            tradeNo: row.tradeNo, externalOrderId: row.externalOrderId, amountMinor: String(row.amountMinor),
+            currency: row.currency, status: row.status, channel: row.provider, channelTradeNo: row.providerOrderId,
+            createdAt: row.createdAt, paidAt: row.paidAt, updatedAt: row.updatedAt,
+        })) : page.map((row: PaymentRefundDO) => ({
+            refundNo: row.refundNo, tradeNo: row.tradeNo, amountMinor: String(row.amountMinor),
+            status: row.status, channelRefundNo: row.providerRefundId, createdAt: row.createdAt, updatedAt: row.updatedAt,
+        }))
+        const last = page.at(-1)
+        const nextCursor = hasMore && last ? encodePaymentListCursor({
+            kind, merchantId: merchant.merchantId, changedFrom, changedUntil, limit,
+            updatedAt: last.updatedAt, uid: last.uid,
+        }, secret) : ''
+        return { items, nextCursor, hasMore, changedUntil }
     }
 
     async queryTransaction(merchant: Pick<PaymentMerchantDO, 'merchantId'>, tradeNoInput: string) {

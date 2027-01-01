@@ -616,6 +616,15 @@ const document = {
           idempotencyKey: { type: 'string', minLength: 8, maxLength: 128 },
         },
       },
+      PaymentMerchantListRequest: {
+        type: 'object', required: ['changedFrom', 'changedUntil'],
+        properties: {
+          changedFrom: { type: 'string', format: 'date-time', description: 'UTC 左边界，包含。' },
+          changedUntil: { type: 'string', format: 'date-time', description: 'UTC 右边界，不包含，最多距 changedFrom 七天。' },
+          limit: { type: 'integer', minimum: 1, maximum: 100, default: 100 },
+          cursor: { type: 'string', description: '绑定商户、资源类型、时间窗与页大小的签名游标。' },
+        },
+      },
       PaymentTransactionQueryRequest: {
         type: 'object', required: ['tradeNo'], properties: { tradeNo: { type: 'string' } },
       },
@@ -746,9 +755,11 @@ const operations = [
   ['delete', '/api/v1/public/payment/gateway/merchants/{merchantId}', 'Payments', '停用收银台商户', 'bearer'],
   ['post', '/api/v1/public/payment/gateway/transactions', 'Payments', '创建收银台交易', 'payment-signed', 'PaymentTransactionCreateRequest'],
   ['post', '/api/v1/public/payment/gateway/transactions/query', 'Payments', '查询收银台交易及渠道状态', 'payment-signed', 'PaymentTransactionQueryRequest'],
+  ['post', '/api/v1/public/payment/gateway/transactions/list', 'Payments', '按更新时间分页列出商户交易', 'payment-signed', 'PaymentMerchantListRequest'],
   ['post', '/api/v1/public/payment/gateway/transactions/cancel', 'Payments', '取消收银台交易', 'payment-signed', 'PaymentTransactionQueryRequest'],
   ['post', '/api/v1/public/payment/gateway/refunds', 'Payments', '申请交易退款', 'payment-signed', 'PaymentRefundRequest'],
   ['post', '/api/v1/public/payment/gateway/refunds/query', 'Payments', '查询退款状态', 'payment-signed', 'PaymentRefundQueryRequest'],
+  ['post', '/api/v1/public/payment/gateway/refunds/list', 'Payments', '按更新时间分页列出商户退款', 'payment-signed', 'PaymentMerchantListRequest'],
   ['post', '/api/v1/public/payment/gateway/webhooks/wechat', 'Payments', '接收微信支付 V2 通知', 'none'],
   ['post', '/api/v1/public/payment/gateway/webhooks/mock', 'Payments', '接收开发环境 mock 通知', 'none'],
   ['get', '/api/v1/admin/notifications/{uid}/deliveries', 'Admin', '管理员查询通知投递', 'bearer'],

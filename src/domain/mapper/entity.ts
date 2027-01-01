@@ -1556,6 +1556,7 @@ export class PaymentMerchantDO {
 @Index('uidx_payment_trade_no', ['tradeNo'], { unique: true })
 @Index('uidx_payment_transaction_idempotency', ['merchantId', 'idempotencyKey'], { unique: true })
 @Index('idx_payment_transaction_merchant_order', ['merchantId', 'externalOrderId'])
+@Index('idx_payment_transaction_merchant_updated', ['merchantId', 'updatedAt', 'uid'])
 @Index('idx_payment_transaction_status_created', ['status', 'createdAt'])
 @Index('idx_payment_reconcile', ['reconcileAfter', 'createdAt', 'uid'], { where: "status IN ('creating', 'pending')" })
 export class PaymentTransactionDO {
@@ -1587,6 +1588,7 @@ export class PaymentTransactionDO {
 @Index('uidx_payment_refund_no', ['refundNo'], { unique: true })
 @Index('uidx_payment_refund_idempotency', ['merchantId', 'idempotencyKey'], { unique: true })
 @Index('idx_payment_refund_trade_status', ['tradeNo', 'status'])
+@Index('idx_payment_refund_merchant_updated', ['merchantId', 'updatedAt', 'uid'])
 export class PaymentRefundDO {
     @PrimaryGeneratedColumn('uuid') uid!: string
     @Column({ length: 64, name: 'refund_no' }) refundNo!: string

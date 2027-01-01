@@ -111,6 +111,16 @@ export function registerPublicPaymentGatewayRoutes(app: Express, service = new P
     }
   })
 
+  app.post('/api/v1/public/payment/gateway/transactions/list', async (req: Request, res: Response) => {
+    try {
+      const signed = await authenticateSigned(service, req)
+      res.json(ok(await service.listTransactions(signed.merchant, signed.body)))
+    } catch (error) {
+      const mapped = mapPaymentError(error)
+      res.status(mapped.status).json(fail(mapped.status, mapped.message))
+    }
+  })
+
   app.post('/api/v1/public/payment/gateway/transactions/query', async (req: Request, res: Response) => {
     try {
       const signed = await authenticateSigned(service, req)
@@ -140,6 +150,16 @@ export function registerPublicPaymentGatewayRoutes(app: Express, service = new P
         reason: signed.body.reason,
         idempotencyKey: signed.body.idempotencyKey,
       })))
+    } catch (error) {
+      const mapped = mapPaymentError(error)
+      res.status(mapped.status).json(fail(mapped.status, mapped.message))
+    }
+  })
+
+  app.post('/api/v1/public/payment/gateway/refunds/list', async (req: Request, res: Response) => {
+    try {
+      const signed = await authenticateSigned(service, req)
+      res.json(ok(await service.listRefunds(signed.merchant, signed.body)))
     } catch (error) {
       const mapped = mapPaymentError(error)
       res.status(mapped.status).json(fail(mapped.status, mapped.message))
